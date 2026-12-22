@@ -128,15 +128,24 @@ internal class StudioState(val context: Context) {
 
     suspend fun previewFile(url: String, name: String): File {
         val extension = name.substringAfterLast('.', "").lowercase()
-        require(extension in setOf("glb", "usdz", "ply", "spz", "jpg", "jpeg", "png", "webp")) {
+        require(supportsSpatialPreview(name) || extension in setOf("jpg", "jpeg", "png", "webp")) {
             "This file format can be saved from the job."
         }
         val root = File(context.cacheDir, "previews")
         val target = withContext(Dispatchers.IO) {
             check(root.mkdirs() || root.isDirectory) { "Couldn’t open the preview cache." }
-            root.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }
-                ?.forEach { it.delete() }
-            File(root, digest(activeKey() + "\n" + url) + "." + extension)
+            val destination = File(root, digest(activeKey() + "\n" + url) + "." + extension)
+            val now = System.currentTimeMillis()
+            if (destination.isFile) destination.setLastModified(now)
+            val entries = root.listFiles().orEmpty().filter { it != destination && !it.name.startsWith('.') }
+                .sortedBy(File::lastModified)
+            var size = entries.sumOf(File::length)
+            for (entry in entries) {
+                if (now - entry.lastModified() <= 86_400_000 && size <= 2 * MAX_SPATIAL_PREVIEW_BYTES) break
+                val bytes = entry.length()
+                if (entry.delete()) size -= bytes
+            }
+            destination
         }
         return if (target.isFile) target else api.download(activeKey(), url, target, MAX_SPATIAL_PREVIEW_BYTES)
     }
