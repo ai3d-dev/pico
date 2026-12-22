@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AI3D Studio</string>
+    <string name="key_title">Connect AI3D</string>
+    <string name="key_help">Enter your own AI3D API key. A scoped key with a spending limit is recommended.</string>
+    <string name="key_hint">AI3D API key</string>
+    <string name="key_keep">Keep this key on this headset</string>
+    <string name="key_connect">Connect</string>
+    <string name="key_cancel">Cancel</string>
+    <string name="key_required">Enter your API key</string>
+    <string name="key_checking">Checking your key…</string>
+    <string name="key_error">Couldn’t connect. Check the key and network, then try again.</string>
+</resources>
