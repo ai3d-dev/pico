@@ -388,7 +388,7 @@ private fun ArtifactCard(studio: StudioState, jobId: String, name: String, artif
                 run("Saving file…") {
                     val destination = Documents.save(studio.context, mime, name.substringAfterLast('/'))
                     if (destination != null) {
-                        studio.export(url, destination)
+                        destination.use { studio.export(url, it.uri) }
                         message = "Saved $name."
                     }
                 }

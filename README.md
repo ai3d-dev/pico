@@ -4,7 +4,7 @@ A Kotlin app for PICO OS 6, built with PICO Spatial SDK 6.3.4. It connects direc
 
 ## Use the app
 
-1. Open **Account → Enter API key**. Use a scoped key from your [AI3D account](https://api.ai3d.dev/v2/#account). Choose **Keep this key on this headset** to use it in future sessions.
+1. Open **Account → Enter API key**. Choose **Keep this key on this headset** to use it in future sessions. Use a scoped key from your AI3D account and enable its private-jobs setting for private results. [AI3D account](https://api.ai3d.dev/v2/#account)
 2. Open **Create** and select a model from the live catalog. Enter a prompt, paste a public HTTPS reference, upload supported media from the headset, or enter an existing job ID as the model requires. **Model options** exposes additional inputs. **Edit request JSON** accepts a complete documented request for workflows with specialized parameters.
 3. Review the estimated reservation and confirm the generation. AI3D uses prepaid credits for billable operations.
 4. Follow jobs in **Jobs**. Open an artifact as it becomes available, including partial results on jobs that are finalizing or failed. Save results to a location you choose on the headset.

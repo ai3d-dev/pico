@@ -16,6 +16,7 @@ class SpatialApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Documents.clearPreviousGrants(contentResolver)
         studio = StudioState(this)
         launch(::mainApp)
     }

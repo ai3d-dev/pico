@@ -85,6 +85,8 @@ internal fun WorkflowScreen(
                     Text("AI3D may reserve credits when you submit. Final usage can change the charge.", color = Muted)
                     if (reviewed.body?.optBoolean("publish") == true) {
                         InlineMessage("This request explicitly publishes the result.", true)
+                    } else {
+                        Text("For private results, use a key configured to keep new jobs private.", color = Muted)
                     }
                 }
                 Text("${workflow.method} ${reviewed.path.substringBefore('?')}", color = Muted)
@@ -188,12 +190,13 @@ internal fun WorkflowScreen(
                     upload = mediaType?.takeIf { connection.connected }?.let { type ->
                         {
                             task.run {
-                                val uri = Documents.open(studio.context, type) ?: return@run
                                 val old = values[field.id].orEmpty().trim()
-                                val uploaded = studio.upload(uri)
+                                val existingArray = if (field.type == FieldType.ARRAY && old.startsWith("[")) JSONArray(old) else null
+                                val selection = Documents.open(studio.context, type) ?: return@run
+                                val uploaded = selection.use { studio.upload(it.uri) }
                                 val value = when {
                                     field.type != FieldType.ARRAY -> uploaded
-                                    old.startsWith("[") -> JSONArray(old).put(uploaded).toString(2)
+                                    existingArray != null -> existingArray.put(uploaded).toString(2)
                                     else -> listOf(old, uploaded).filter { it.isNotBlank() }.joinToString("\n")
                                 }
                                 values = values + (field.id to value)
