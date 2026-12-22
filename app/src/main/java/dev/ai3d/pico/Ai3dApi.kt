@@ -1,5 +1,6 @@
 package dev.ai3d.pico
 
+import android.util.Log
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -256,6 +257,7 @@ class Ai3dApi {
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
+                if (!call.isCanceled() && e !is ApiException) logTransportFailure(e)
                 val failure = e as? ApiException ?: transportError(mayCreateJob)
                 continuation.resumeWithException(failure)
             }
@@ -269,7 +271,8 @@ class Ai3dApi {
                     continuation.resume(result)
                 } catch (e: ApiException) {
                     continuation.resumeWithException(e)
-                } catch (_: IOException) {
+                } catch (e: IOException) {
+                    if (!call.isCanceled()) logTransportFailure(e)
                     continuation.resumeWithException(transportError(mayCreateJob))
                 } catch (_: JSONException) {
                     continuation.resumeWithException(
@@ -278,6 +281,10 @@ class Ai3dApi {
                 }
             }
         })
+    }
+
+    private fun logTransportFailure(error: IOException) {
+        Log.w("AI3D", "AI3D transport error (${error.javaClass.simpleName}).")
     }
 
     private fun parseJson(response: Response, mayCreateJob: Boolean): JSONObject {

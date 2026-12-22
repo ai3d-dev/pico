@@ -4,22 +4,28 @@ import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -36,6 +42,8 @@ import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.InteractableComponent
 import com.pico.spatial.core.ecs.ModelFormat
 import com.pico.spatial.core.ecs.TransformComponent
+import com.pico.spatial.core.ecs.animation.AnimationPlaybackController
+import com.pico.spatial.core.ecs.resource.AnimationResource
 import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
 import com.pico.spatial.core.ecs.resource.ShapeResource
 import com.pico.spatial.core.math.Color4
@@ -47,6 +55,7 @@ import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.windows.Toolbar
 import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.foundation.dsl.Form
+import com.pico.spatial.ui.foundation.dsl.Placement
 import com.pico.spatial.ui.foundation.dsl.SpatialAppScope
 import com.pico.spatial.ui.foundation.dsl.WindowContainer
 import com.pico.spatial.ui.foundation.dsl.WindowContainerSize
@@ -63,6 +72,7 @@ import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 const val MAX_SPATIAL_PREVIEW_BYTES = 128L * 1024L * 1024L
@@ -80,8 +90,13 @@ private const val DRAG_DEGREES_PER_DP = 0.32f
 private val previewWidth = 760.dp
 private val previewHeight = 680.dp
 private val previewDepth = 620.dp
+private val previewLabelBackground = Color(0xEF202733)
+private val previewLabelColor = Color(0xFFF3F7FB)
+private val previewDetailColor = Color(0xFFD4DEE9)
 
 private data class PreviewTarget(val file: File, val title: String)
+
+private enum class Playback { Ready, Playing, Paused }
 
 // A reused window is brought forward by PICO OS without receiving a new bundle.
 private var selectedPreview by mutableStateOf<PreviewTarget?>(null)
@@ -127,7 +142,11 @@ fun SpatialAppScope.registerSpatialPreview() {
         resizeType = ContainerResizeType.ContentSize,
         defaultSize = WindowContainerSize(previewWidth, previewHeight, previewDepth),
         worldScale = WorldScale.Fixed,
-        enableMaterialBackground = true,
+        enableMaterialBackground = false,
+        placement = {
+            containers.firstOrNull { it.state.isFocused }?.let { Placement.right(it) }
+                ?: Placement.none()
+        },
     ) {
         val initialFile = bundle?.getString(BUNDLE_PATH)
         val target = selectedPreview ?: initialFile?.let {
@@ -137,7 +156,7 @@ fun SpatialAppScope.registerSpatialPreview() {
             val constraints = Modifier.windowConstraints(previewWidth, previewHeight, previewDepth)
             if (target == null) {
                 Box(constraints.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Open a result from your workspace to preview it.")
+                    PreviewNotice("Open a result from your workspace to preview it.")
                 }
             } else {
                 key(target) { PreviewContent(target, constraints) }
@@ -152,7 +171,7 @@ private fun PreviewContent(target: PreviewTarget, modifier: Modifier) {
     val density = LocalDensity.current
     val length = LocalPhysicalLengthConverter.current
     // Reserve room for the toolbar and enough clearance for the model at maximum zoom.
-    val radius = length.dpToLength(150.dp, LengthUnit.Meters)
+    val radius = length.dpToLength(180.dp, LengthUnit.Meters)
     val scene = remember { PreviewScene() }
     var hitTarget by remember { mutableStateOf<Entity?>(null) }
     var message by remember { mutableStateOf<String?>("Loading spatial preview…") }
@@ -160,8 +179,21 @@ private fun PreviewContent(target: PreviewTarget, modifier: Modifier) {
     var pitch by remember { mutableFloatStateOf(START_PITCH) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var scaling by remember { mutableStateOf(false) }
+    var clipIndex by remember { mutableIntStateOf(0) }
+    var playback by remember { mutableStateOf(Playback.Ready) }
+    var animationError by remember { mutableStateOf(false) }
+    val clip = scene.clips.getOrNull(clipIndex)
 
     DisposableEffect(scene) { onDispose { scene.close() } }
+    LaunchedEffect(scene, playback) {
+        if (playback == Playback.Playing) {
+            do {
+                delay(250)
+            } while (scene.animationInProgress())
+            scene.stopAnimation()
+            playback = Playback.Ready
+        }
+    }
 
     Box(modifier.fillMaxSize()) {
         SpatialView(
@@ -215,23 +247,41 @@ private fun PreviewContent(target: PreviewTarget, modifier: Modifier) {
         )
 
         Column(
-            modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 28.dp, vertical = 24.dp),
+            modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 28.dp, vertical = 24.dp)
+                .background(previewLabelBackground, RoundedCornerShape(24.dp))
+                .padding(horizontal = 24.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(target.title, fontSize = 28.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                target.title,
+                color = previewLabelColor,
+                fontSize = 32.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (hitTarget != null) {
-                Text("Drag to rotate        Pinch with both hands to zoom", fontSize = 18.sp)
+                Text(
+                    "Drag to rotate   ·   Two-hand pinch to zoom",
+                    color = previewDetailColor,
+                    fontSize = 20.sp,
+                )
+            }
+            if (clip != null) {
+                Text(
+                    if (animationError) "PICO could not play this clip."
+                    else clip.label.ifBlank { "Animation ${clipIndex + 1}" },
+                    modifier = Modifier.widthIn(max = 560.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    color = previewDetailColor,
+                    fontSize = 18.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
         message?.let {
-            Text(
-                it,
-                modifier = Modifier.align(Alignment.Center).padding(56.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite },
-                fontSize = 23.sp,
-            )
+            PreviewNotice(it, Modifier.align(Alignment.Center))
         }
 
         if (hitTarget != null) {
@@ -252,10 +302,60 @@ private fun PreviewContent(target: PreviewTarget, modifier: Modifier) {
                         pitch = START_PITCH
                         zoom = 1f
                     }) { Text("Reset") }
+                    if (clip != null) {
+                        Button(onClick = {
+                            animationError = false
+                            try {
+                                playback = when (playback) {
+                                    Playback.Playing -> {
+                                        scene.pauseAnimation()
+                                        Playback.Paused
+                                    }
+                                    Playback.Paused -> {
+                                        scene.resumeAnimation(clip)
+                                        Playback.Playing
+                                    }
+                                    Playback.Ready -> {
+                                        scene.playAnimation(clip)
+                                        Playback.Playing
+                                    }
+                                }
+                            } catch (_: Exception) {
+                                scene.stopAnimation()
+                                playback = Playback.Ready
+                                animationError = true
+                            }
+                        }) {
+                            Text(when (playback) {
+                                Playback.Playing -> "Pause"
+                                Playback.Paused -> "Resume"
+                                Playback.Ready -> "Play"
+                            })
+                        }
+                        if (scene.clips.size > 1) Button(onClick = {
+                            scene.stopAnimation()
+                            playback = Playback.Ready
+                            animationError = false
+                            clipIndex = (clipIndex + 1) % scene.clips.size
+                        }) { Text("Next clip") }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun PreviewNotice(message: String, modifier: Modifier = Modifier) {
+    Text(
+        message,
+        modifier = modifier.padding(48.dp)
+            .background(previewLabelBackground, RoundedCornerShape(24.dp))
+            .padding(horizontal = 24.dp, vertical = 14.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        color = previewLabelColor,
+        fontSize = 23.sp,
+    )
 }
 
 private fun modelFormat(filename: String): ModelFormat? =
@@ -289,12 +389,19 @@ private fun previewFile(context: Context, requested: File): File {
     return file
 }
 
+private data class PreviewClip(val target: Entity, val resource: AnimationResource) {
+    val label: String = resource.getName().trim().take(100)
+}
+
 private class PreviewScene {
     private var model: Entity? = null
     private var root: Entity? = null
     private var keyLight: Entity? = null
     private var shape: ShapeResource? = null
     private var material: PhysicsMaterialResource? = null
+    private var controller: AnimationPlaybackController? = null
+    var clips by mutableStateOf<List<PreviewClip>>(emptyList())
+        private set
 
     suspend fun load(content: SpatialViewContent, file: File, targetRadius: Float): Entity {
         val format = checkNotNull(modelFormat(file.name))
@@ -349,7 +456,54 @@ private class PreviewScene {
             )
             content.addEntity(light)
         }
+        if (format == ModelFormat.GLTF || format == ModelFormat.USD) {
+            clips = availableClips(loaded)
+        }
         return pivot
+    }
+
+    private fun availableClips(model: Entity): List<PreviewClip> {
+        val roots = runCatching { model.findSkeletonRootEntity().toList() }.getOrDefault(emptyList())
+        return roots.flatMap(::clipsForEntity).ifEmpty { clipsForEntity(model) }
+    }
+
+    private fun clipsForEntity(entity: Entity): List<PreviewClip> {
+        val resources = runCatching { entity.getAnimationResources() }.getOrNull() ?: return emptyList()
+        return resources.mapNotNull { resource ->
+            try {
+                PreviewClip(entity, resource)
+            } catch (_: Exception) {
+                runCatching { resource.close() }
+                null
+            }
+        }
+    }
+
+    fun playAnimation(clip: PreviewClip) {
+        stopAnimation()
+        val playback = clip.target.playAnimation(clip.resource)
+        controller = playback
+        check(playback.valid) { "Animation playback is unavailable." }
+    }
+
+    fun pauseAnimation() {
+        controller?.takeIf { it.valid }?.pause()
+    }
+
+    fun resumeAnimation(clip: PreviewClip) {
+        val paused = controller?.takeIf { it.valid && it.isPaused() }
+        if (paused == null) playAnimation(clip) else paused.resume()
+    }
+
+    fun animationInProgress() = runCatching {
+        controller?.let { it.valid && !it.isComplete() && !it.isStopped() } ?: false
+    }.getOrDefault(false)
+
+    fun stopAnimation() {
+        val active = controller ?: return
+        controller = null
+        runCatching { if (active.valid && !active.isComplete()) active.stop() }
+        runCatching { active.close() }
     }
 
     fun pose(yaw: Float, pitch: Float, zoom: Float) {
@@ -360,6 +514,9 @@ private class PreviewScene {
     }
 
     fun close() {
+        stopAnimation()
+        clips.forEach { runCatching { it.resource.close() } }
+        clips = emptyList()
         root?.takeIf { it.valid }?.apply {
             removeFromParent()
             destroy()

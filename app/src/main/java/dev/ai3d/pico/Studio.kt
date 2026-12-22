@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -175,7 +176,7 @@ private fun CatalogScreen(studio: StudioState, tools: Boolean, onSelect: (Workfl
         failure = null
         try {
             workloads = if (tools) WorkflowCatalog.parse(studio.api.openApi()) else
-                studio.api.models().objects().filter { it.value("id").isNotEmpty() }.map(WorkflowCatalog::forModel)
+                WorkflowCatalog.customerModels(studio.api.models())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -203,7 +204,8 @@ private fun CatalogScreen(studio: StudioState, tools: Boolean, onSelect: (Workfl
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text(if (tools) "Search tools" else "Search models or providers") },
+            textStyle = PicoTheme.typography.bodyLarge.copy(color = Color.White),
+            placeholder = { Text(if (tools) "Search tools" else "Search models or providers", color = Muted) },
         )
         val cases = listOf("All", "3D", "Worlds", "Motion", "Media")
         if (!tools) {
@@ -247,7 +249,7 @@ private fun CatalogScreen(studio: StudioState, tools: Boolean, onSelect: (Workfl
                                 }
                             }
                             Spacer(Modifier.width(16.dp))
-                            Action("Set up", onClick = { onSelect(workflow) })
+                            Action("Set up", description = "Set up ${workflow.title}", onClick = { onSelect(workflow) })
                         }
                     }
                 }
@@ -300,11 +302,18 @@ private fun AccountScreen(studio: StudioState, connection: Connection) {
 }
 
 @Composable
-internal fun Action(label: String, enabled: Boolean = true, primary: Boolean = false, onClick: () -> Unit) {
+internal fun Action(
+    label: String,
+    enabled: Boolean = true,
+    primary: Boolean = false,
+    description: String? = null,
+    onClick: () -> Unit,
+) {
+    val target = Modifier.heightIn(min = 52.dp)
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.heightIn(min = 52.dp),
+        modifier = if (description == null) target else target.semantics { contentDescription = description },
         colors = ButtonDefaults.buttonColors(
             containerColor = if (primary) Mint else Color(0xFF2B3948),
             contentColor = if (primary) TextOnAccent else Color.White,

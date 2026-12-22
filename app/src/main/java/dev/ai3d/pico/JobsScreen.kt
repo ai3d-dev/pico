@@ -31,6 +31,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
+import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import java.io.File
 import java.time.Instant
@@ -160,7 +161,8 @@ private fun OpenById(open: (String) -> Unit) {
                 value = entered,
                 onValueChange = { entered = it.take(128) },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Paste AI3D job ID") },
+                textStyle = PicoTheme.typography.bodyLarge.copy(color = androidx.compose.ui.graphics.Color.White),
+                placeholder = { Text("Paste AI3D job ID", color = Muted) },
                 singleLine = true,
             )
             Action("Find job", enabled = jobIdFormat.matches(entered.trim())) { open(entered.trim()) }

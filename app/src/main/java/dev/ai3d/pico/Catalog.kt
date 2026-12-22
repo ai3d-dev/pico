@@ -44,6 +44,13 @@ data class Workflow(
 )
 
 object WorkflowCatalog {
+    private val startingModels = listOf("trellis-2", "tripo-p1-text", "worldlabs", "tripo-auto-rig")
+
+    fun customerModels(models: JSONArray): List<Workflow> = objects(models)
+        .filter { it.optString("id").isNotBlank() && !it.optString("access").startsWith("operator_only") }
+        .map(::forModel)
+        .sortedBy { startingModels.indexOf(it.id).takeIf { index -> index >= 0 } ?: startingModels.size }
+
     private val quoteRoutes = setOf("/v2/jobs", "/v2/auto-rig", "/v2/anigen", "/v2/worldlabs", "/v2/image2worldviews")
     private val implicitModelRoutes = setOf("/v2/face-rig", "/v2/splat-face-rig", "/v2/image2worldviews", "/v2/auto-rig")
     private val modelRoutes = quoteRoutes + implicitModelRoutes

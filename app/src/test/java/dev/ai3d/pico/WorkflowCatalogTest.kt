@@ -10,6 +10,15 @@ import org.junit.Test
 
 class WorkflowCatalogTest {
     @Test
+    fun customerCatalogFiltersOperatorModelsAndPrioritizesStartingWorkflows() {
+        val catalog = org.json.JSONArray(
+            """[{"id":"face-rig"}, {"id":"blender","access":"operator_only"},
+                {"id":"worldlabs2-generate","access":"operator_only_beta"}, {"id":"trellis-2"}]""",
+        )
+        assertEquals(listOf("trellis-2", "face-rig"), WorkflowCatalog.customerModels(catalog).map { it.id })
+    }
+
+    @Test
     fun multiviewFormRequiresFrontAndAnotherAngle() {
         val workflow = WorkflowCatalog.forModel(
             JSONObject().put("id", "tripo-p1-multiview").put("task", "multiview_to_3d"),

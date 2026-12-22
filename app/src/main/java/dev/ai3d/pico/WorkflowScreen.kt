@@ -236,6 +236,7 @@ internal fun WorkflowScreen(
                 value = override,
                 onValueChange = { override = it },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 360.dp),
+                textStyle = PicoTheme.typography.bodyLarge.copy(color = Color.White),
             )
         }
 
@@ -311,13 +312,17 @@ private fun WorkflowInput(
             field.type in listOf(FieldType.MULTILINE, FieldType.ARRAY, FieldType.OBJECT) ->
                 TextArea(
                     value = value,
-                    onValueChange = { if (enabled) onChange(it) },
+                    onValueChange = onChange,
+                    enabled = enabled,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 240.dp),
+                    textStyle = PicoTheme.typography.bodyLarge.copy(color = Color.White),
                 )
             else -> TextField(
                 value = value,
-                onValueChange = { if (enabled) onChange(it) },
+                onValueChange = onChange,
+                enabled = enabled,
                 modifier = Modifier.fillMaxWidth(),
+                textStyle = PicoTheme.typography.bodyLarge.copy(color = Color.White),
                 placeholder = {
                     Text(
                         when {
@@ -325,6 +330,7 @@ private fun WorkflowInput(
                             field.type == FieldType.URL -> "https://"
                             else -> field.label
                         },
+                        color = Muted,
                     )
                 },
             )

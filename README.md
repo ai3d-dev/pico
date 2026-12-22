@@ -15,7 +15,7 @@ A Kotlin app for PICO OS 6, built with PICO Spatial SDK 6.3.4. It connects direc
 
 Create, Jobs, Tools, and Account share a stable planar workspace. Spatial UI controls support the platform's input paths, including gaze and pinch, controller ray, and keyboard navigation. Text prompts and structured choices stay in the planar workspace. Model inspection opens a separate volumetric window on demand.
 
-Use **Try 3D preview** to inspect the bundled field camera offline. Turn and scale it with spatial gestures or the labeled controls. **Reset** restores the initial framing. The preview loads supported meshes and PLY/SPZ splats through the PICO renderer. Loading is bounded, and every downloadable artifact can be saved from its job within the client download limit. Image artifacts have a panel preview. Other formats can be exported for use in an appropriate viewer.
+Use **Try 3D preview** to inspect the bundled field camera offline. Turn and scale it with spatial gestures or the labeled controls. **Reset** restores the initial framing. The preview loads supported meshes and PLY/SPZ splats through the PICO renderer. GLB and USDZ models with embedded clips expose playback controls. Loading is bounded, and every downloadable artifact can be saved from its job within the client download limit. Image artifacts have a panel preview. Other formats can be exported for use in an appropriate viewer.
 
 ## Build and run
 
