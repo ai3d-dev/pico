@@ -198,7 +198,7 @@ object WorkflowCatalog {
         val properties = schema?.optJSONObject("properties")
         val requiredFields = strings(schema?.optJSONArray("required"))
         val bodyFields = properties?.keys()?.asSequence()
-            ?.filter { it != "webhook_secret" && it != "publish" }
+            ?.filter { it != "webhook_secret" && (it != "publish" || path == "/v2/scenes") }
             ?.map { name ->
                 toField(name, resolve(root, properties.optJSONObject(name)) ?: JSONObject(), name in requiredFields, FieldLocation.BODY)
             }?.toList().orEmpty()
@@ -268,7 +268,8 @@ object WorkflowCatalog {
             "image2worldviews" -> listOf(
                 image, WorkflowField("views", "Views", FieldType.ARRAY, hint = "Enter left, right, up, down, forward, or back, one per line."),
             )
-            "pi4" -> listOf(image.copy(required = false), video.copy(required = false), imageList,
+            "pi4" -> listOf(image.copy(required = false), video.copy(required = false),
+                imageList.copy(hint = "For an image sequence, enter up to four more HTTPS frame URLs, one per line."),
                 input("tracking", FieldType.BOOLEAN, hint = "The automatic setting tracks video and multi-image input."))
             "rodin-v25" -> listOf(image.copy(required = false), prompt.copy(required = false), imageList)
             "worldlabs", "worldlabs-draft" -> listOf(

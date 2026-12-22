@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -40,13 +42,13 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-private val jobIdFormat = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", RegexOption.IGNORE_CASE)
 private val activeStatuses = setOf("queued", "submitting", "running", "finalizing", "pending", "processing")
 
 @Composable
@@ -58,12 +60,12 @@ internal fun JobsScreen(studio: StudioState, selectedId: String?, onSelected: (S
     }
 
     key(connection.serial, selectedId) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            if (selectedId.isNullOrEmpty()) {
+        if (selectedId.isNullOrEmpty()) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 JobHistory(studio) { onSelected(it) }
-            } else {
-                JobDetails(studio, selectedId) { onSelected(null) }
             }
+        } else {
+            JobDetails(studio, selectedId) { onSelected(null) }
         }
     }
 }
@@ -269,73 +271,75 @@ private fun JobDetails(studio: StudioState, id: String, back: () -> Unit) {
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Action("Back to jobs", onClick = back)
-            Action("Refresh") { refresh++ }
-        }
-        val current = job
-        if (current == null) {
-            SectionTitle("Job details")
-            if (loading) InlineMessage("Looking up job…")
-            error?.let { InlineMessage(it, error = true) }
-            return@Column
-        }
-        val status = current.value("status").lowercase(Locale.ROOT)
-        SectionTitle(current.value("model").ifBlank { "AI3D job" }, statusLabel(status))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(id, Modifier.weight(1f))
-            if (clipboard != null) Action(if (copied) "Copied" else "Copy job ID") {
-                clipboard.setPrimaryClip(ClipData.newPlainText("AI3D job ID", id))
-                copied = true
+    val artifacts = job?.optJSONArray("artifacts")?.objects().orEmpty()
+        .filter { it.value("name").isNotBlank() }.distinctBy { it.value("name") }
+    val scope = rememberCoroutineScope()
+    val transfers = remember { mutableMapOf<String, ArtifactTransfer>() }
+    var expanded by remember { mutableStateOf<String?>(null) }
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Action("Back to jobs", onClick = back)
+                    Action("Refresh") { refresh++ }
+                }
+                val current = job
+                if (current == null) {
+                    SectionTitle("Job details")
+                    if (loading) InlineMessage("Looking up job…")
+                    error?.let { InlineMessage(it, error = true) }
+                    return@Column
+                }
+                val status = current.value("status").lowercase(Locale.ROOT)
+                SectionTitle(current.value("model").ifBlank { "AI3D job" }, statusLabel(status))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(id, Modifier.weight(1f))
+                    if (clipboard != null) Action(if (copied) "Copied" else "Copy job ID") {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("AI3D job ID", id))
+                        copied = true
+                    }
+                }
+                error?.let { InlineMessage(it, error = true) }
+                when {
+                    status == "submission_unknown" ->
+                        InlineMessage("AI3D could not confirm provider submission. Use Refresh to check this job before starting another run.")
+                    status == "failed" ->
+                        InlineMessage("The job did not finish. You can still open any files AI3D had already saved.", error = true)
+                    status in activeStatuses ->
+                        InlineMessage("AI3D is working on this job. You can leave this panel and return later.")
+                }
+                val charge = current.optJSONObject("billing")?.optLong("charged_nano_usd", -1L)
+                if (charge != null && charge >= 0) {
+                    val dollars = java.math.BigDecimal.valueOf(charge, 9).stripTrailingZeros().toPlainString()
+                    Text("Charged USD $dollars")
+                }
+                SectionTitle("Outputs")
+                if (artifacts.isEmpty()) {
+                    InlineMessage(if (status in activeStatuses) "No files are available yet." else "No files are available for this job.")
+                }
+                if ((current.optJSONArray("artifact_warnings")?.length() ?: 0) > 0) {
+                    InlineMessage("AI3D reported that some outputs could not be saved.")
+                }
             }
         }
-        error?.let { InlineMessage(it, error = true) }
-        when {
-            status == "submission_unknown" ->
-                InlineMessage("AI3D could not confirm provider submission. Use Refresh to check this job before starting another run.")
-            status == "failed" ->
-                InlineMessage("The job did not finish. You can still open any files AI3D had already saved.", error = true)
-            status in activeStatuses ->
-                InlineMessage("AI3D is working on this job. You can leave this panel and return later.")
-        }
-        val charge = current.optJSONObject("billing")?.optLong("charged_nano_usd", -1L)
-        if (charge != null && charge >= 0) {
-            val dollars = java.math.BigDecimal.valueOf(charge, 9).stripTrailingZeros().toPlainString()
-            Text("Charged USD $dollars")
-        }
-        val artifacts = current.optJSONArray("artifacts")?.objects().orEmpty()
-        SectionTitle("Outputs")
-        if (artifacts.isEmpty()) InlineMessage("No files are available for this job yet.")
-        if ((current.optJSONArray("artifact_warnings")?.length() ?: 0) > 0) {
-            InlineMessage("AI3D reported that some outputs could not be saved.")
-        }
-        for (artifact in artifacts.distinctBy { it.value("name") }) {
-            val name = artifact.value("name").takeIf { it.isNotBlank() } ?: continue
-            key(name) { ArtifactCard(studio, id, name, artifact) }
+        items(artifacts, key = { it.value("name") }) { artifact ->
+            val name = artifact.value("name")
+            ArtifactCard(
+                studio, id, name, artifact, transfers.getOrPut(name) { ArtifactTransfer(scope) },
+                expanded == name, toggle = { expanded = if (expanded == name) null else name },
+            )
         }
     }
 }
 
-@Composable
-private fun ArtifactCard(studio: StudioState, jobId: String, name: String, artifact: JSONObject) {
-    val navigator = LocalSpatialNavigator.current
-    val scope = rememberCoroutineScope()
-    val url = artifact.value("download_url").ifEmpty { "/v2/jobs/$jobId/artifacts/${Uri.encode(name)}" }
-    val mime = artifact.value("content_type").substringBefore(';').trim().ifBlank { "application/octet-stream" }
-    var activity by remember(url) { mutableStateOf<String?>(null) }
-    var message by remember(url) { mutableStateOf<String?>(null) }
-    var failed by remember(url) { mutableStateOf(false) }
-    var image by remember(url) { mutableStateOf<ImageBitmap?>(null) }
-    val nativePreview = supportsSpatialPreview(name)
-    val imagePreview = name.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("jpg", "jpeg", "png", "webp")
-    val size = artifact.optLong("size", -1L)
-    val sizeLabel = when {
-        size >= 1024 * 1024 -> String.format(Locale.getDefault(), "%.1f MiB", size / (1024.0 * 1024))
-        size >= 1024 -> String.format(Locale.getDefault(), "%.1f KiB", size / 1024.0)
-        size >= 0 -> "$size bytes"
-        else -> null
-    }
+// Explicit saves and spatial opens belong to the job, so scrolling an output
+// off screen only disposes its bitmap and cancels its inline image load.
+private class ArtifactTransfer(private val scope: CoroutineScope) {
+    var activity by mutableStateOf<String?>(null)
+        private set
+    var message by mutableStateOf<String?>(null)
+    var failed by mutableStateOf(false)
+        private set
 
     fun run(label: String, task: suspend () -> Unit) {
         if (activity != null) return
@@ -355,6 +359,30 @@ private fun ArtifactCard(studio: StudioState, jobId: String, name: String, artif
             }
         }
     }
+}
+
+@Composable
+private fun ArtifactCard(
+    studio: StudioState,
+    jobId: String,
+    name: String,
+    artifact: JSONObject,
+    transfer: ArtifactTransfer,
+    expanded: Boolean,
+    toggle: () -> Unit,
+) {
+    val navigator = LocalSpatialNavigator.current
+    val url = artifact.value("download_url").ifEmpty { "/v2/jobs/$jobId/artifacts/${Uri.encode(name)}" }
+    val mime = artifact.value("content_type").substringBefore(';').trim().ifBlank { "application/octet-stream" }
+    val nativePreview = supportsSpatialPreview(name)
+    val imagePreview = name.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("jpg", "jpeg", "png", "webp")
+    val size = artifact.optLong("size", -1L)
+    val sizeLabel = when {
+        size >= 1024 * 1024 -> String.format(Locale.getDefault(), "%.1f MiB", size / (1024.0 * 1024))
+        size >= 1024 -> String.format(Locale.getDefault(), "%.1f KiB", size / 1024.0)
+        size >= 0 -> "$size bytes"
+        else -> null
+    }
 
     SurfaceCard {
         Text(name, maxLines = 2)
@@ -369,42 +397,53 @@ private fun ArtifactCard(studio: StudioState, jobId: String, name: String, artif
                 Action(
                     label = when {
                         nativePreview -> "Open spatial preview"
-                        image != null -> "Hide preview"
+                        expanded -> "Hide preview"
                         else -> "Show image"
                     },
-                    enabled = activity == null,
+                    enabled = transfer.activity == null,
                     primary = true,
                 ) {
-                    if (image != null) {
-                        image = null
-                    } else {
-                        run("Loading preview…") {
-                            val file = studio.previewFile(url, name)
-                            if (nativePreview) navigator.openSpatialPreview(file, name)
-                            else image = decodeImage(file)
+                    if (nativePreview) {
+                        transfer.run("Loading preview…") {
+                            val target = studio.preview(url, name) { file, owner -> PreviewTarget(file, name, owner) }
+                            navigator.openSpatialPreview(studio, target)
+                            transfer.message = "Look right for the 3D preview →"
                         }
-                    }
+                    } else toggle()
                 }
             }
-            Action("Save file", enabled = activity == null) {
-                run("Saving file…") {
+            Action("Save file", enabled = transfer.activity == null) {
+                transfer.run("Saving file…") {
                     val destination = Documents.save(studio.context, mime, name.substringAfterLast('/'))
                     if (destination != null) {
                         destination.use { studio.export(url, it.uri) }
-                        message = "Saved $name."
+                        transfer.message = "Saved $name."
                     }
                 }
             }
         }
-        activity?.let { InlineMessage(it) }
-        message?.let { InlineMessage(it, error = failed) }
-        image?.let {
-            Image(
-                bitmap = it,
-                contentDescription = name,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
-                contentScale = ContentScale.Fit,
-            )
+        transfer.activity?.let { InlineMessage(it) }
+        transfer.message?.let { InlineMessage(it, error = transfer.failed) }
+        if (imagePreview && expanded) {
+            var image by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+            var error by remember(url) { mutableStateOf<String?>(null) }
+            LaunchedEffect(url) {
+                try {
+                    image = studio.preview(url, name) { file, _ -> decodeImage(file) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = e.displayMessage()
+                }
+            }
+            image?.let {
+                Image(
+                    bitmap = it,
+                    contentDescription = name,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
+                    contentScale = ContentScale.Fit,
+                )
+            } ?: InlineMessage(error ?: "Loading preview…", error = error != null)
         }
     }
 }
@@ -414,7 +453,7 @@ private suspend fun decodeImage(file: File): ImageBitmap = withContext(Dispatche
     BitmapFactory.decodeFile(file.path, options)
     check(options.outWidth > 0 && options.outHeight > 0) { "Could not read the image preview." }
     var sample = 1
-    while (maxOf(options.outWidth, options.outHeight) / sample > 2048) sample *= 2
+    while (maxOf(options.outWidth, options.outHeight).toLong() > sample * 1536L) sample *= 2
     options.inJustDecodeBounds = false
     options.inSampleSize = sample
     BitmapFactory.decodeFile(file.path, options)?.asImageBitmap()

@@ -1,0 +1,37 @@
+{
+  "date_utc": "2026-12-22",
+  "model_entries": 84,
+  "non_operator": 75,
+  "price_entries_for_customers": 75,
+  "estimate_only_for_customers": 56,
+  "data_sha256": {
+    "models": "e8f12e2a127495742ea1dfee07d1d2572e8b4ac8e51a22aa9b8605d802f75039",
+    "openapi.json": "40023e3d44c78bb4a7017f1d780e4ac7a5ed46341119b11390a167d5399b9312",
+    "prices": "0f854126a450dddb9a6e7520a4195a4bf6777c490f606f09d5644ed8e605824c"
+  },
+  "examples": [
+    {
+      "model": "rodin-v2",
+      "unit": "generations",
+      "estimate_only": true,
+      "unit_price_usd": "0.4",
+      "reserve_estimate_usd": "0.4"
+    },
+    {
+      "model": "tripo-auto-rig",
+      "unit": "Tripo API credit",
+      "catalog_max_credits": 80,
+      "estimate_only": true,
+      "unit_price_usd": "0.01",
+      "reserve_estimate_usd": "0.3"
+    },
+    {
+      "model": "fast-pan2",
+      "unit": "output second",
+      "seconds": 5,
+      "estimate_only": false,
+      "unit_price_usd": "0.01",
+      "reserve_estimate_usd": "0.05"
+    }
+  ]
+}

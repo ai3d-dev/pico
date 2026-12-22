@@ -3,51 +3,60 @@ package dev.ai3d.pico
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.os.StatFs
 import android.provider.OpenableColumns
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class Connection(val serial: Long, val connected: Boolean, val remembered: Boolean)
 internal data class PendingJob(val id: String, val fingerprint: String)
 
 internal class StudioState(val context: Context) {
     val api = Ai3dApi()
-    private val keyStore = KeyStore(context)
+    private val scope = MainScope()
+    private val session = StudioSession(KeyStore(context))
+    val connection = session.connection
+    // Count free space only. A disposable preview should not force other apps to evict their data.
+    private val cache = ArtifactCache(context.cacheDir) { StatFs(it.path).availableBytes }
+    private val cleanup = scope.async(Dispatchers.IO) { cache.sweep() }
     private val pendingStore = context.getSharedPreferences("pending_jobs", Context.MODE_PRIVATE)
     private val submitMutex = Mutex()
-    @Volatile private var key: String? = runCatching { keyStore.load() }.getOrNull()
-    private val connectionState = MutableStateFlow(Connection(0, key != null, key != null))
-    val connection = connectionState.asStateFlow()
-
-    suspend fun connect(candidate: String, remember: Boolean) {
-        api.account(candidate)
-        withContext(Dispatchers.IO) {
-            if (remember) keyStore.save(candidate) else keyStore.clear()
-        }
-        key = candidate
-        connectionState.value = Connection(connectionState.value.serial + 1, true, remember)
+    init {
+        scope.launch { session.restore() }
     }
 
-    suspend fun disconnect() {
-        withContext(Dispatchers.IO) { keyStore.clear() }
-        key = null
-        connectionState.value = Connection(connectionState.value.serial + 1, false, false)
+    suspend fun connect(candidate: String, remember: Boolean, onCommit: () -> Unit) =
+        session.connect(candidate, remember, { api.account(it) }, onCommit)
+
+    fun disconnect(serial: Long) {
+        scope.launch { session.disconnect(serial) }
     }
 
-    private fun activeKey() = key ?: error("Connect your AI3D API key to continue.")
-    private fun pendingSlot() = "pending:" + digest(activeKey())
+    fun selectPreview(target: PreviewTarget) = session.selectPreview(target)
+
+    suspend fun sample(): File {
+        cleanup.await()
+        return loadPreviewSample(context)
+    }
+
+    private fun pendingSlot(key: ActiveKey) = "pending:" + digest(key.value)
+
     fun pending(): PendingJob? {
-        if (!connectionState.value.connected) return null
-        val stored = pendingStore.getString(pendingSlot(), null) ?: return null
+        if (!connection.value.connected) return null
+        return pending(pendingSlot(session.active()))
+    }
+
+    private fun pending(slot: String): PendingJob? {
+        val stored = pendingStore.getString(slot, null) ?: return null
         val values = stored.split(':', limit = 2)
         return if (values.size == 2) PendingJob(values[0], values[1]) else null
     }
@@ -60,105 +69,115 @@ internal class StudioState(val context: Context) {
         return previous.id
     }
 
-    suspend fun account() = api.account(activeKey())
-    suspend fun creations(cursor: String?) = api.creations(activeKey(), cursor)
-    suspend fun job(id: String) = api.job(activeKey(), id)
-    suspend fun quote(path: String, body: JSONObject, id: String) = api.quote(activeKey(), body, path, id)
+    suspend fun account() = session.authenticated(checkAccount = true) { api.account(it.value) }
+    suspend fun creations(cursor: String?) = session.authenticated { api.creations(it.value, cursor) }
+    suspend fun job(id: String) = session.authenticated { api.job(it.value, id) }
+    suspend fun quote(path: String, body: JSONObject, id: String) =
+        session.authenticated { api.quote(it.value, body, path, id) }
 
     suspend fun submit(path: String, body: JSONObject, id: String, token: String?): JSONObject =
-        submitMutex.withLock {
-            val slot = pendingSlot()
-            val fingerprint = digest(path + "\n" + body.toString())
-            val previous = pending()
-            check(previous == null || previous.id == id && previous.fingerprint == fingerprint) {
-                "Recover the pending submission before submitting another request."
-            }
-
-            withContext(Dispatchers.IO) {
-                check(pendingStore.edit().putString(slot, "$id:$fingerprint").commit()) {
-                    "Couldn’t record this submission on the headset."
+        session.authenticated { key ->
+            submitMutex.withLock {
+                session.ensureCurrent(key)
+                val slot = pendingSlot(key)
+                val fingerprint = digest(path + "\n" + body.toString())
+                val previous = pending(slot)
+                check(previous == null || previous.id == id && previous.fingerprint == fingerprint) {
+                    "Recover the pending submission before submitting another request."
+                }
+                withContext(Dispatchers.IO) {
+                    check(pendingStore.edit().putString(slot, "$id:$fingerprint").commit()) {
+                        "Couldn’t record this submission on the headset."
+                    }
+                }
+                session.ensureCurrent(key)
+                try {
+                    val response = api.submit(key.value, body, id, path, token)
+                    response.requireJobId()
+                    clearPending(slot)
+                    response
+                } catch (e: ApiException) {
+                    if (previous == null && !e.possiblySubmitted && e.status != 409) clearPending(slot)
+                    throw e
                 }
             }
-            try {
-                val response = api.submit(activeKey(), body, id, path, token)
-                if (response.jobPayload().jobId().isNotEmpty()) clearPending(slot)
-                response
+        }
+
+    suspend fun recover(): JSONObject? = session.authenticated { key ->
+        submitMutex.withLock {
+            session.ensureCurrent(key)
+            val slot = pendingSlot(key)
+            val id = pending(slot)?.id ?: return@withLock null
+            val job = try {
+                api.recover(key.value, id).jobPayload()
             } catch (e: ApiException) {
-                if (previous == null && !e.possiblySubmitted && e.status != 409) clearPending(slot)
-                throw e
+                if (e.status != 404) throw e
+                return@withLock null
             }
+            job.requireJobId()
+            clearPending(slot)
+            job
         }
-
-    suspend fun recover(): JSONObject? = submitMutex.withLock {
-        val id = pending()?.id ?: return@withLock null
-        val slot = pendingSlot()
-        val job = try {
-            api.recover(activeKey(), id).jobPayload()
-        } catch (e: ApiException) {
-            if (e.status != 404) throw e
-            return@withLock null
-        }
-        if (job.jobId().isBlank()) return@withLock null
-        clearPending(slot)
-        job
     }
 
-    suspend fun forgetPending() = submitMutex.withLock {
-        clearPending(pendingSlot())
+    suspend fun forgetPending() = session.authenticated { key ->
+        submitMutex.withLock {
+            session.ensureCurrent(key)
+            clearPending(pendingSlot(key))
+        }
     }
 
-    // Complete the journal write before another request obtains the submission lock.
     @SuppressLint("ApplySharedPref")
     private suspend fun clearPending(slot: String) = withContext(Dispatchers.IO) {
-        pendingStore.edit().remove(slot).commit()
-        Unit
+        check(pendingStore.edit().remove(slot).commit()) {
+            "Couldn’t clear the submission record. Check Jobs before retrying."
+        }
     }
 
     suspend fun runTool(method: String, path: String, body: JSONObject?) =
-        api.request(key, method, path, body)
+        if (connection.value.connected) session.authenticated { api.request(it.value, method, path, body) }
+        else api.request(null, method, path, body)
 
-    suspend fun upload(uri: Uri): String = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        val mime = resolver.getType(uri) ?: error("Couldn’t determine the selected file’s type.")
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "source"
-        val stream = resolver.openInputStream(uri) ?: error("Couldn’t read the selected file.")
-        stream.use { api.upload(activeKey(), it, mime, name) }
-    }
-
-    suspend fun previewFile(url: String, name: String): File {
-        val extension = name.substringAfterLast('.', "").lowercase()
-        require(supportsSpatialPreview(name) || extension in setOf("jpg", "jpeg", "png", "webp")) {
-            "This file format can be saved from the job."
-        }
-        val root = File(context.cacheDir, "previews")
-        val target = withContext(Dispatchers.IO) {
-            check(root.mkdirs() || root.isDirectory) { "Couldn’t open the preview cache." }
-            val destination = File(root, digest(activeKey() + "\n" + url) + "." + extension)
-            val now = System.currentTimeMillis()
-            if (destination.isFile) destination.setLastModified(now)
-            val entries = root.listFiles().orEmpty().filter { it != destination && !it.name.startsWith('.') }
-                .sortedBy(File::lastModified)
-            var size = entries.sumOf(File::length)
-            for (entry in entries) {
-                if (now - entry.lastModified() <= 86_400_000 && size <= 2 * MAX_SPATIAL_PREVIEW_BYTES) break
-                val bytes = entry.length()
-                if (entry.delete()) size -= bytes
+    suspend fun upload(uri: Uri): String = session.authenticated { key ->
+        withContext(Dispatchers.IO) {
+            val resolver = context.contentResolver
+            val mime = resolver.getType(uri) ?: error("Couldn’t determine the selected file’s type.")
+            val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "source"
+            val stream = resolver.openInputStream(uri) ?: error("Couldn’t read the selected file.")
+            stream.use {
+                session.ensureCurrent(key)
+                api.upload(key.value, it, mime, name)
             }
-            destination
         }
-        return if (target.isFile) target else api.download(activeKey(), url, target, MAX_SPATIAL_PREVIEW_BYTES)
     }
 
-    suspend fun export(url: String, destination: Uri) = withContext(Dispatchers.IO) {
-        val file = File.createTempFile("export-", ".tmp", context.cacheDir)
-        try {
-            api.download(activeKey(), url, file)
+    suspend fun <T> preview(url: String, name: String, read: suspend (File, PreviewOwner) -> T): T =
+        session.authenticated { key ->
+            val extension = name.substringAfterLast('.', "").lowercase()
+            require(supportsSpatialPreview(name) || extension in setOf("jpg", "jpeg", "png", "webp")) {
+                "This file format can be saved from the job."
+            }
+            cleanup.await()
+            val filename = digest(key.value + "\n" + url) + "." + extension
+            cache.preview(filename, download = { target, limit ->
+                session.ensureCurrent(key)
+                api.download(key.value, url, target, limit)
+            }) {
+                session.ensureCurrent(key)
+                read(it, key.previewOwner)
+            }
+        }
+
+    suspend fun export(url: String, destination: Uri) = session.authenticated { key ->
+        cleanup.await()
+        cache.export { file ->
+            session.ensureCurrent(key)
+            api.download(key.value, url, file)
+            session.ensureCurrent(key)
             val output = context.contentResolver.openOutputStream(destination, "wt")
                 ?: error("Couldn’t write to the chosen location.")
             output.use { stream -> file.inputStream().use { it.copyTo(stream) } }
-        } finally {
-            file.delete()
         }
     }
 
@@ -175,6 +194,12 @@ internal fun JSONObject.value(name: String): String =
 internal fun JSONObject.jobPayload(): JSONObject = optJSONObject("job") ?: this
 
 internal fun JSONObject.jobId() = value("job_id").ifEmpty { value("id") }
+
+internal val jobIdFormat = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", RegexOption.IGNORE_CASE)
+
+internal fun JSONObject.requireJobId(): String = jobPayload().jobId().also {
+    check(jobIdFormat.matches(it)) { "AI3D didn’t confirm a usable job ID. Check the pending request in Jobs." }
+}
 
 internal fun Throwable.displayMessage(): String = when (this) {
     is ApiException -> if (possiblySubmitted) {

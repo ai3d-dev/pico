@@ -45,17 +45,18 @@ internal fun WorkflowScreen(
 ) {
     val task = rememberPanelTask()
     var workflow by remember(baseWorkflow) { mutableStateOf(baseWorkflow) }
-    var values by remember(baseWorkflow) { mutableStateOf(WorkflowFields.values(baseWorkflow)) }
+    var draft by remember(baseWorkflow) { mutableStateOf(RequestDraft(WorkflowFields.values(baseWorkflow))) }
+    val values = draft.values
+    val jsonMode = draft.json != null
+    var showParameters by remember(baseWorkflow, connection.serial) { mutableStateOf(false) }
     var advanced by remember(baseWorkflow) { mutableStateOf(false) }
-    var jsonMode by remember(baseWorkflow) { mutableStateOf(false) }
-    var override by remember(baseWorkflow) { mutableStateOf("") }
     var review by remember(baseWorkflow, connection.serial) { mutableStateOf<ReviewedRequest?>(null) }
     var response by remember(baseWorkflow, connection.serial) { mutableStateOf<JSONObject?>(null) }
     var guide by remember(baseWorkflow) { mutableStateOf<String?>(null) }
     var showGuide by remember(baseWorkflow) { mutableStateOf(false) }
     val scroll = rememberScrollState()
-    LaunchedEffect(review, response) {
-        if (review != null || response != null) scroll.scrollTo(0)
+    LaunchedEffect(review, response, task.message) {
+        if (review != null || response != null || task.message != null) scroll.scrollTo(0)
     }
 
     Column(
@@ -83,20 +84,27 @@ internal fun WorkflowScreen(
                 if (workflow.isJob) {
                     InlineMessage(reviewed.estimate.ifBlank { "AI3D did not provide a credit estimate for this operation." })
                     Text("AI3D may reserve credits when you submit. Final usage can change the charge.", color = Muted)
-                    if (reviewed.body?.optBoolean("publish") == true) {
-                        InlineMessage("This request explicitly publishes the result.", true)
-                    } else {
-                        Text("For private results, use a key configured to keep new jobs private.", color = Muted)
+                }
+                val confirmation = workflow.confirmation(reviewed.body)
+                Text("${workflow.method} ${reviewed.path.substringBefore('?')}", color = Muted)
+                if (confirmation.message.isNotEmpty()) InlineMessage(confirmation.message, confirmation.publishes)
+                if (reviewed.body != null || '?' in reviewed.path) {
+                    Action(if (showParameters) "Hide parameters" else "Show parameters", enabled = !task.busy) {
+                        showParameters = !showParameters
+                    }
+                    if (showParameters) {
+                        Text(parameterSummary(reviewed.path, reviewed.body).ifBlank { "No parameters" }, color = Muted)
+                        Text("Choose Edit request to inspect all values.", color = Muted)
                     }
                 }
-                Text("${workflow.method} ${reviewed.path.substringBefore('?')}", color = Muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Action(
-                        if (workflow.isJob) "Submit job" else "Run operation",
+                        confirmation.action,
                         enabled = !task.busy,
                         primary = true,
                     ) {
                         task.run {
+                            check(connection.serial == studio.connection.value.serial) { "Account changed. Review the request again." }
                             if (workflow.isJob) {
                                 check(reviewed.expires == 0L || System.currentTimeMillis() / 1000 < reviewed.expires) {
                                     "This estimate expired. Edit the request to refresh it."
@@ -118,7 +126,10 @@ internal fun WorkflowScreen(
                             }
                         }
                     }
-                    Action("Edit request", enabled = !task.busy) { review = null }
+                    Action("Edit request", enabled = !task.busy) {
+                        review = null
+                        task.message = null
+                    }
                 }
             }
             return@Column
@@ -185,21 +196,24 @@ internal fun WorkflowScreen(
                 WorkflowInput(
                     field,
                     values[field.id].orEmpty(),
-                    !task.busy,
-                    onChange = { values = values + (field.id to it) },
+                    !task.busy && !jsonMode,
+                    onChange = { draft = draft.update(field, it) },
                     upload = mediaType?.takeIf { connection.connected }?.let { type ->
                         {
                             task.run {
                                 val old = values[field.id].orEmpty().trim()
                                 val existingArray = if (field.type == FieldType.ARRAY && old.startsWith("[")) JSONArray(old) else null
                                 val selection = Documents.open(studio.context, type) ?: return@run
-                                val uploaded = selection.use { studio.upload(it.uri) }
+                                val uploaded = selection.use {
+                                    check(connection.serial == studio.connection.value.serial) { "Account changed. Select the file again." }
+                                    studio.upload(it.uri)
+                                }
                                 val value = when {
                                     field.type != FieldType.ARRAY -> uploaded
                                     existingArray != null -> existingArray.put(uploaded).toString(2)
                                     else -> listOf(old, uploaded).filter { it.isNotBlank() }.joinToString("\n")
                                 }
-                                values = values + (field.id to value)
+                                draft = draft.update(field, value)
                             }
                         }
                     },
@@ -219,22 +233,26 @@ internal fun WorkflowScreen(
                         }
                     }
                 }
-                Action(if (jsonMode) "Use form fields" else "Edit request JSON", enabled = !task.busy) {
-                    val fill = !jsonMode && override.isBlank()
-                    if (fill) {
-                        override = runCatching { WorkflowFields.build(workflow, values).toString(2) }.getOrDefault("")
+                val switchLabel = when {
+                    draft.edited -> "Discard JSON edits and use form"
+                    jsonMode -> "Use form fields"
+                    else -> "Edit request JSON"
+                }
+                Action(switchLabel, enabled = !task.busy) {
+                    task.run {
+                        draft = if (jsonMode) draft.useForm(discardEdits = draft.edited) else draft.openJson(workflow)
                     }
-                    jsonMode = !jsonMode
                 }
             }
         }
 
         if (jsonMode) SurfaceCard {
             Text("Request body", color = Color.White)
-            Text("Enter the complete JSON object. These values replace the form’s request body.", color = Muted)
+            Text("This JSON replaces the form body. Return to the form to change the target.", color = Muted)
             TextArea(
-                value = override,
-                onValueChange = { override = it },
+                value = draft.json.orEmpty(),
+                onValueChange = { draft = draft.copy(json = it) },
+                enabled = !task.busy,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 360.dp),
                 textStyle = PicoTheme.typography.bodyLarge.copy(color = Color.White),
             )
@@ -251,21 +269,20 @@ internal fun WorkflowScreen(
             primary = true,
         ) {
             task.run {
-                val path = WorkflowFields.path(workflow, values)
-                if (jsonMode) require(override.isNotBlank()) { "Enter a JSON request body or use the form fields." }
-                val body = if (canSendBody) WorkflowFields.build(workflow, values, if (jsonMode) override else "") else null
+                check(connection.serial == studio.connection.value.serial) { "Account changed. Review the request again." }
+                val (path, body) = draft.prepare(workflow)
+                showParameters = false
                 if (workflow.isJob) {
                     val payload = checkNotNull(body)
                     val id = studio.submissionId(path, payload)
                     val quote = if (workflow.quotePath != null) studio.quote(path, payload, id) else null
-                    val modeledPrice = if (quote == null) {
-                        val modelIdForPrice = workflow.modelId ?: workflow.id.takeUnless { ' ' in it }
-                        studio.api.prices().objects().firstOrNull { it.value("model") == modelIdForPrice }
-                    } else null
+                    val estimate = if (quote != null) priceLabel(quote) else {
+                        optionalPrice(workflow.priceModel(payload), studio.api::prices)?.let(::defaultEstimateLabel).orEmpty()
+                    }
                     review = ReviewedRequest(
                         path, payload, id,
                         quote?.value("quote_token")?.takeIf { it.isNotEmpty() },
-                        (quote ?: modeledPrice)?.let(::priceLabel).orEmpty(),
+                        estimate,
                         quote?.optLong("expires_at") ?: 0,
                     )
                 } else if (workflow.method == "GET") {

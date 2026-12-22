@@ -2,7 +2,6 @@ package dev.ai3d.pico
 
 import android.content.Context
 import android.content.res.AssetFileDescriptor
-import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -79,8 +79,6 @@ const val MAX_SPATIAL_PREVIEW_BYTES = 128L * 1024L * 1024L
 
 private const val PREVIEW_WINDOW = "ModelPreview"
 private const val PREVIEW_TAG = "current"
-private const val BUNDLE_PATH = "previewPath"
-private const val BUNDLE_TITLE = "previewTitle"
 private const val SAMPLE_ASSET = "field_camera.glb"
 private const val START_YAW = -24f
 private const val START_PITCH = 10f
@@ -88,18 +86,13 @@ private const val MIN_ZOOM = 0.5f
 private const val MAX_ZOOM = 1.6f
 private const val DRAG_DEGREES_PER_DP = 0.32f
 private val previewWidth = 760.dp
-private val previewHeight = 680.dp
-private val previewDepth = 620.dp
+private val previewHeight = 760.dp
+private val previewDepth = 700.dp
 private val previewLabelBackground = Color(0xEF202733)
 private val previewLabelColor = Color(0xFFF3F7FB)
 private val previewDetailColor = Color(0xFFD4DEE9)
 
-private data class PreviewTarget(val file: File, val title: String)
-
 private enum class Playback { Ready, Playing, Paused }
-
-// A reused window is brought forward by PICO OS without receiving a new bundle.
-private var selectedPreview by mutableStateOf<PreviewTarget?>(null)
 
 fun supportsSpatialPreview(filename: String): Boolean = modelFormat(filename) != null
 
@@ -123,19 +116,14 @@ suspend fun loadPreviewSample(context: Context): File = withContext(Dispatchers.
     }
 }
 
-fun SpatialNavigator.openSpatialPreview(file: File, title: String) {
-    selectedPreview = PreviewTarget(file, title)
-    openWindowContainer(
-        id = PREVIEW_WINDOW,
-        tag = PREVIEW_TAG,
-        bundle = Bundle().apply {
-            putString(BUNDLE_PATH, file.path)
-            putString(BUNDLE_TITLE, title)
-        },
-    )
+internal fun SpatialNavigator.openSpatialPreview(studio: StudioState, target: PreviewTarget) {
+    // PICO may reuse a window or restore an old bundle. Select only in this
+    // process and never persist a private file path, name or session identifier.
+    studio.selectPreview(target)
+    openWindowContainer(id = PREVIEW_WINDOW, tag = PREVIEW_TAG)
 }
 
-fun SpatialAppScope.registerSpatialPreview() {
+internal fun SpatialAppScope.registerSpatialPreview(studio: StudioState) {
     WindowContainer(
         id = PREVIEW_WINDOW,
         form = Form.Volumetric,
@@ -148,10 +136,8 @@ fun SpatialAppScope.registerSpatialPreview() {
                 ?: Placement.none()
         },
     ) {
-        val initialFile = bundle?.getString(BUNDLE_PATH)
-        val target = selectedPreview ?: initialFile?.let {
-            PreviewTarget(File(it), bundle?.getString(BUNDLE_TITLE) ?: "Model preview")
-        }
+        val connection by studio.connection.collectAsState()
+        val target = connection.preview
         PicoTheme {
             val constraints = Modifier.windowConstraints(previewWidth, previewHeight, previewDepth)
             if (target == null) {
@@ -171,7 +157,7 @@ private fun PreviewContent(target: PreviewTarget, modifier: Modifier) {
     val density = LocalDensity.current
     val length = LocalPhysicalLengthConverter.current
     // Reserve room for the toolbar and enough clearance for the model at maximum zoom.
-    val radius = length.dpToLength(180.dp, LengthUnit.Meters)
+    val radius = length.dpToLength(202.dp, LengthUnit.Meters)
     val scene = remember { PreviewScene() }
     var hitTarget by remember { mutableStateOf<Entity?>(null) }
     var message by remember { mutableStateOf<String?>("Loading spatial preview…") }
@@ -256,15 +242,15 @@ private fun PreviewContent(target: PreviewTarget, modifier: Modifier) {
             Text(
                 target.title,
                 color = previewLabelColor,
-                fontSize = 32.sp,
+                fontSize = 39.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (hitTarget != null) {
                 Text(
-                    "Drag to rotate   ·   Two-hand pinch to zoom",
+                    "Drag to turn  ·  Pinch with both hands to zoom",
                     color = previewDetailColor,
-                    fontSize = 20.sp,
+                    fontSize = 28.sp,
                 )
             }
             if (clip != null) {
@@ -273,7 +259,7 @@ private fun PreviewContent(target: PreviewTarget, modifier: Modifier) {
                     else clip.label.ifBlank { "Animation ${clipIndex + 1}" },
                     modifier = Modifier.widthIn(max = 560.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     color = previewDetailColor,
-                    fontSize = 18.sp,
+                    fontSize = 24.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -287,21 +273,21 @@ private fun PreviewContent(target: PreviewTarget, modifier: Modifier) {
         if (hitTarget != null) {
             Toolbar {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { yaw = (yaw - 45f) % 360f }) { Text("Turn left") }
-                    Button(onClick = { yaw = (yaw + 45f) % 360f }) { Text("Turn right") }
+                    Button(onClick = { yaw = (yaw - 45f) % 360f }) { Text("Turn left", fontSize = 22.sp, maxLines = 1) }
+                    Button(onClick = { yaw = (yaw + 45f) % 360f }) { Text("Turn right", fontSize = 22.sp, maxLines = 1) }
                     Button(
                         enabled = zoom > MIN_ZOOM,
                         onClick = { zoom = (zoom / 1.23f).coerceAtLeast(MIN_ZOOM) },
-                    ) { Text("Zoom out") }
+                    ) { Text("Zoom out", fontSize = 22.sp, maxLines = 1) }
                     Button(
                         enabled = zoom < MAX_ZOOM,
                         onClick = { zoom = (zoom * 1.23f).coerceAtMost(MAX_ZOOM) },
-                    ) { Text("Zoom in") }
+                    ) { Text("Zoom in", fontSize = 22.sp, maxLines = 1) }
                     Button(onClick = {
                         yaw = START_YAW
                         pitch = START_PITCH
                         zoom = 1f
-                    }) { Text("Reset") }
+                    }) { Text("Reset", fontSize = 22.sp, maxLines = 1) }
                     if (clip != null) {
                         Button(onClick = {
                             animationError = false
@@ -330,14 +316,14 @@ private fun PreviewContent(target: PreviewTarget, modifier: Modifier) {
                                 Playback.Playing -> "Pause"
                                 Playback.Paused -> "Resume"
                                 Playback.Ready -> "Play"
-                            })
+                            }, fontSize = 22.sp, maxLines = 1)
                         }
                         if (scene.clips.size > 1) Button(onClick = {
                             scene.stopAnimation()
                             playback = Playback.Ready
                             animationError = false
                             clipIndex = (clipIndex + 1) % scene.clips.size
-                        }) { Text("Next clip") }
+                        }) { Text("Next clip", fontSize = 22.sp, maxLines = 1) }
                     }
                 }
             }
@@ -354,7 +340,7 @@ private fun PreviewNotice(message: String, modifier: Modifier = Modifier) {
             .padding(horizontal = 24.dp, vertical = 14.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
         color = previewLabelColor,
-        fontSize = 23.sp,
+        fontSize = 28.sp,
     )
 }
 
@@ -394,6 +380,7 @@ private data class PreviewClip(val target: Entity, val resource: AnimationResour
 }
 
 private class PreviewScene {
+    private var closed = false
     private var model: Entity? = null
     private var root: Entity? = null
     private var keyLight: Entity? = null
@@ -410,6 +397,10 @@ private class PreviewScene {
             0,
             file.length(),
         ).use { Entity.loadSuspend(it, format) }
+        if (closed) {
+            if (loaded.valid) loaded.destroy()
+            throw CancellationException("The preview was closed.")
+        }
         model = loaded
 
         val pivot = Entity()
@@ -514,6 +505,7 @@ private class PreviewScene {
     }
 
     fun close() {
+        closed = true
         stopAnimation()
         clips.forEach { runCatching { it.resource.close() } }
         clips = emptyList()

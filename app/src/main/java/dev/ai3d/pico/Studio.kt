@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -117,13 +118,20 @@ internal fun Studio(studio: StudioState, modifier: Modifier = Modifier) {
             Spacer(Modifier.weight(1f))
             Action("Try 3D preview", enabled = !sampleTask.busy) {
                 sampleTask.run {
-                    navigator.openSpatialPreview(loadPreviewSample(studio.context), "Field Camera")
+                    navigator.openSpatialPreview(studio, PreviewTarget(studio.sample(), "Field Camera", null))
                 }
             }
+            Text("Look right for the 3D preview →", color = Muted, style = PicoTheme.typography.bodySmall)
             sampleTask.message?.let { InlineMessage(it, true) }
             Text(
-                if (connection.connected) "AI3D connected" else "AI3D disconnected",
-                color = if (connection.connected) Mint else Muted,
+                when {
+                    connection.restoring -> "Checking storage…"
+                    connection.notice != null -> "Check Account"
+                    connection.verified -> "AI3D verified"
+                    connection.connected -> "Key unverified"
+                    else -> "AI3D disconnected"
+                },
+                color = if (connection.verified) Mint else if (connection.notice != null) ErrorText else Muted,
                 style = PicoTheme.typography.bodySmall,
             )
         }
@@ -134,12 +142,14 @@ internal fun Studio(studio: StudioState, modifier: Modifier = Modifier) {
                     Destination.CREATE, Destination.TOOLS -> {
                         val workflow = selectedWorkflow
                         if (workflow != null) {
-                            WorkflowScreen(
-                                studio, workflow, connection,
-                                back = { selectedWorkflow = null },
-                                connect = { studio.context.openConnection() },
-                                onJob = showJob,
-                            )
+                            key(connection.workspace) {
+                                WorkflowScreen(
+                                    studio, workflow, connection,
+                                    back = { selectedWorkflow = null },
+                                    connect = { studio.context.openConnection() },
+                                    onJob = showJob,
+                                )
+                            }
                         } else {
                             CatalogScreen(
                                 studio, destination == Destination.TOOLS,
@@ -154,6 +164,7 @@ internal fun Studio(studio: StudioState, modifier: Modifier = Modifier) {
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
                             SectionTitle("Jobs", "Track generations and open their results.")
+                            connection.notice?.let { InlineMessage(it, true) }
                             Action("Connect AI3D", primary = true) { studio.context.openConnection() }
                         }
                     }
@@ -169,7 +180,7 @@ private fun CatalogScreen(studio: StudioState, tools: Boolean, onSelect: (Workfl
     var workloads by remember { mutableStateOf<List<Workflow>?>(null) }
     var prices by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var failure by remember { mutableStateOf<String?>(null) }
-    var attempt by remember { mutableStateOf(0) }
+    var attempt by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("All") }
     LaunchedEffect(attempt, tools) {
@@ -186,7 +197,7 @@ private fun CatalogScreen(studio: StudioState, tools: Boolean, onSelect: (Workfl
     LaunchedEffect(attempt, tools) {
         if (tools) return@LaunchedEffect
         try {
-            prices = studio.api.prices().objects().associate { it.value("model") to priceLabel(it) }
+            prices = studio.api.prices().objects().associate { it.value("model") to defaultEstimateLabel(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -264,11 +275,21 @@ private fun AccountScreen(studio: StudioState, connection: Connection) {
     var account by remember { mutableStateOf<org.json.JSONObject?>(null) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        SectionTitle("Account", if (connection.connected) "Your headset is connected to AI3D." else "Connect your own AI3D API key.")
+        SectionTitle("Account", when {
+            connection.restoring -> "Checking for a saved key…"
+            connection.verified -> "AI3D verified your key."
+            connection.connected -> "Check the connection to verify this key."
+            else -> "Connect your own AI3D API key."
+        })
+        connection.notice?.let { InlineMessage(it, true) }
+        if (connection.restoring) return@Column
         SurfaceCard {
             Text(
-                if (connection.remembered) "Key remembered on this headset" else if (connection.connected)
-                    "Key available for this session" else "Connect an AI3D key",
+                when {
+                    !connection.connected -> "Connect an AI3D key"
+                    connection.remembered -> "Key remembered on this headset"
+                    else -> "Key available for this session"
+                },
                 style = PicoTheme.typography.titleMedium,
                 color = Color.White,
             )
@@ -278,18 +299,23 @@ private fun AccountScreen(studio: StudioState, connection: Connection) {
                     studio.context.openConnection()
                 }
                 Action("Open AI3D account") { studio.context.openWeb("https://api.ai3d.dev/v2/#account") }
-                if (connection.connected) Action("Disconnect") { confirmDisconnect = true }
+                if (connection.connected || connection.remembered) {
+                    Action(if (connection.connected) "Disconnect" else "Erase saved key") { confirmDisconnect = true }
+                }
             }
         }
         if (confirmDisconnect) SurfaceCard {
             Text("Remove the key from this headset?", color = Color.White)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Action("Remove key", enabled = !task.busy) { task.run { studio.disconnect() } }
-                Action("Keep connection") { confirmDisconnect = false }
+                Action("Remove key") { studio.disconnect(connection.serial) }
+                Action("Cancel") { confirmDisconnect = false }
             }
         }
         if (connection.connected) {
-            Action("Check connection", enabled = !task.busy) { task.run { account = studio.account() } }
+            Action("Check connection", enabled = !task.busy) {
+                account = null
+                task.run { account = studio.account() }
+            }
             account?.let { result ->
                 val balance = result.value("available_credit_nano_usd").toLongOrNull()
                 val amount = balance?.let { BigDecimal.valueOf(it, 9).stripTrailingZeros().toPlainString() }
@@ -389,12 +415,35 @@ internal fun Context.openWeb(uri: String) {
     runCatching { startActivity(Intent(Intent.ACTION_VIEW, target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
-internal fun priceLabel(json: org.json.JSONObject): String {
-    val usd = if (json.has("reserve_nano_usd") && !json.isNull("reserve_nano_usd")) {
-        BigDecimal.valueOf(json.optLong("reserve_nano_usd"), 9)
-    } else json.value("reserve_estimate_usd").toBigDecimalOrNull()
-    return usd?.let { if (it.signum() == 0) "No credits reserved" else "Reserve up to $" + it.stripTrailingZeros().toPlainString() }.orEmpty()
+private fun org.json.JSONObject.amount(nanos: String, usd: String): BigDecimal? =
+    (value(nanos).toLongOrNull()?.let { BigDecimal.valueOf(it, 9) } ?: value(usd).toBigDecimalOrNull())
+        ?.takeIf { it.signum() >= 0 && it.scale() in -9..18 && it.precision() <= 28 }
+
+private fun BigDecimal.dollars(): String {
+    val value = stripTrailingZeros()
+    return "$" + value.setScale(maxOf(2, value.scale())).toPlainString()
 }
+
+internal fun defaultEstimateLabel(json: org.json.JSONObject): String {
+    val estimate = json.amount("reserve_nano_usd", "reserve_estimate_usd")
+    val rate = json.amount("unit_price_nano_usd", "unit_price_usd")
+    val unit = json.value("unit")
+    val seconds = json.value("seconds")
+    return buildList {
+        if (estimate != null) {
+            val duration = if (seconds.isEmpty()) "" else " (${seconds}s)"
+            add("Default estimate " + estimate.dollars() + duration)
+        }
+        if (rate != null && unit.isNotEmpty() && (estimate == null || rate.compareTo(estimate) != 0)) {
+            add(rate.dollars() + "/" + unit)
+        }
+    }.joinToString(" · ")
+}
+
+internal fun priceLabel(json: org.json.JSONObject): String =
+    json.amount("reserve_nano_usd", "reserve_estimate_usd")?.let {
+        if (it.signum() == 0) "No credits reserved" else "Reserve up to " + it.dollars()
+    }.orEmpty()
 
 private fun friendlyTask(task: String) = task.replace('_', ' ').replaceFirstChar { it.uppercase() }
 

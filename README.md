@@ -4,12 +4,20 @@ AI3D Studio is a native Android spatial app for PICO Space Pro on PICO OS 6. Use
 
 The [Unity edition](https://github.com/ai3d-dev/pico-unity/blob/main/README.md) uses Unity and PICO SpatialAdapter and keeps 3D inspection in its workspace window. This native edition uses a system-managed preview volume and previews USDZ, FBX, PLY, SPZ, and WebP in addition to the formats shared by both clients.
 
+[Download v0.1.1 for sideloading](https://github.com/ai3d-dev/pico/releases/download/v0.1.1/AI3DStudio-PICO-Native.apk) · [Release notes and checksum](https://github.com/ai3d-dev/pico/releases/tag/v0.1.1)
+
+Install the development-signed APK with `adb install -r AI3DStudio-PICO-Native.apk` on a connected ARM64 PICO OS 6 device or emulator. Look for **AI3D Studio Native** in the launcher.
+
 ## Use the workspace
 
 1. Open **Account → Enter API key** and enter a scoped key with the required permissions and spending limits. Select **Keep this key on this headset** if you want to reuse it in future sessions, then choose **Connect**. Enable private jobs on your key if its results should be private. [AI3D account](https://api.ai3d.dev/v2/#account)
 2. Open **Create**, search the live catalog, and select **Set up** on a model. Its form may ask for a prompt, an existing job ID, a public HTTPS reference, or an uploaded file. **Read model guide** and **Model options** are available where supported. Use **Edit request JSON** to supply the complete request body for a workflow with specialized inputs. [AI3D model guides](https://api.ai3d.dev/v2/model-guides)
 3. Choose **Review estimate** or **Review generation**, check the reservation estimate when available, then choose **Submit job**. Billable jobs use prepaid credits, and the final charge may differ from the estimate. [AI3D API integration guide](https://api.ai3d.dev/v2/llms.txt)
 4. Open **Jobs** to track progress, browse creation history, or find an existing job by ID. Open available artifacts while a job is finalizing or after it fails. Choose **Save file** to export a result through the system document picker.
+
+Catalog prices use default inputs. A rate per output second can change the total when you change duration. Check the request-specific quote when available. [Catalog snapshot for v0.1.1](docs/catalog-0.1.1.json)
+
+Opening JSON starts from the current form. If you edit JSON, discard those edits explicitly to go back to the form. Check the target job and visibility before confirming a sharing change. Public sharing can expose the original input image.
 
 **Tools** uses the live OpenAPI schema to show supported customer operations, including rig checks, automatic rigging, AniGen, World Labs, scene composition, job metadata, sharing, and read-only queries. Available models and tools depend on provider availability, entitlements, and key permissions. Use the AI3D portal for account administration and credit purchases. [AI3D OpenAPI schema](https://api.ai3d.dev/v2/openapi.json)
 
@@ -29,9 +37,9 @@ Preview availability depends on the file and its contents. The toolbar shows **P
 
 ### Credentials and recovery
 
-The credential window masks the key, requests screenshot and screen-recording protection, disables autofill, and asks the keyboard to avoid personalized learning. The app validates the key with a read-only account request before keeping it. The optional remembered key is encrypted with Android Keystore in app-private, backup-excluded storage. **Disconnect** removes the local key and ends the session. Key revocation is handled in the AI3D portal.
+The credential window masks the key, requests screenshot and screen-recording protection, disables autofill, and asks the keyboard to avoid personalized learning. The app validates the key with a read-only account request before keeping it. The optional remembered key is encrypted with Android Keystore in app-private, backup-excluded storage. Removing the key in **Account** deletes the local credential and ends the session. Key revocation is handled in the AI3D portal.
 
-API and artifact requests use HTTPS to `api.ai3d.dev`. The client rejects redirects and sends bearer credentials only to that origin. The app uses the system document picker for selected input and export files. Previews download into a local app cache.
+API and artifact requests use HTTPS to `api.ai3d.dev`. The client rejects redirects and sends bearer credentials only to that origin. The app uses the system document picker for selected input and export files. Downloaded previews share a 256 MiB app cache. Jobs displays one expanded image at a time. Switching accounts or disconnecting clears the model and title from a private preview window. Previously downloaded files can remain in app-private cache until eviction. If a saved key cannot be read, remove it from Account before reconnecting.
 
 Before submitting a job, the app stores its request ID and fingerprint on the headset. If a response is interrupted, open **Jobs → Pending submission → Check request** to see whether AI3D accepted it. An identical retry with the same key can reuse the recorded ID. Use **Forget request** to clear local tracking after checking creation history. A remote job can continue and incur charges after the local record is cleared. If AI3D shows `submission_unknown`, check the original job before submitting a replacement.
 
@@ -61,8 +69,8 @@ With multiple devices attached, use `adb -s SERIAL` for install and launch. In A
 
 ### Validate a build
 
-- The JVM tests cover workflow parsing, request form validation, and rejection of unsupported routes and origins. They run without a headset or API key. The test and lint reports are generated at `app/build/reports/tests/testDebugUnitTest/index.html` and `app/build/reports/lint-results-debug.html`.
-- For a keyless smoke test, open **Create** to load the live catalog, then open **Try 3D preview**. Turn, zoom, and reset the field camera in its separate window.
+- The JVM tests cover request drafts, visibility, source validation, pricing, credential transitions, preview ownership, cache limits, recovery IDs and transport restrictions. They run without a headset or API key. The test and lint reports are generated at `app/build/reports/tests/testDebugUnitTest/index.html` and `app/build/reports/lint-results-debug.html`.
+- For a keyless smoke test, open **Create** to load the live catalog, then open **Try 3D preview**. Turn, zoom, and reset the field camera in its separate window. Look to the right of the panel if the preview is outside your initial view.
 - With a read-only key, connect in **Account**, check the connection, open an existing result in **Jobs**, and preview or save an available artifact. These checks avoid submitting a billable job.
 - Use a physical headset for final checks of gaze and pinch, controller rays, keyboard input, and 3D preview performance.
 

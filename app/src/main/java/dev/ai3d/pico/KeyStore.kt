@@ -15,13 +15,14 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Stores an opt-in credential in private, backup-excluded storage. Call from an IO dispatcher. */
-class KeyStore(context: Context) {
+internal class KeyStore(context: Context) : CredentialStore {
     private val file = AtomicFile(File(context.noBackupFilesDir, "ai3d-credential"))
 
-    fun load(): String? = synchronized(lock) {
+    override fun load(): String? = synchronized(lock) {
         val data = try {
             file.openRead().use { input -> input.readNBytes(MAX_RECORD_SIZE + 1) }
-        } catch (_: FileNotFoundException) {
+        } catch (e: FileNotFoundException) {
+            if (recordExists()) throw e
             return@synchronized null
         }
         if (data.size !in (HEADER_SIZE + TAG_SIZE + 1)..MAX_RECORD_SIZE || data[0] != VERSION) {
@@ -34,13 +35,15 @@ class KeyStore(context: Context) {
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_SIZE * 8, data, 1, IV_SIZE))
         val plain = cipher.doFinal(data, HEADER_SIZE, data.size - HEADER_SIZE)
         try {
-            plain.toString(Charsets.UTF_8)
+            plain.toString(Charsets.UTF_8).also {
+                if (!KEY_FORMAT.matches(it)) throw IOException("The saved AI3D key is invalid.")
+            }
         } finally {
             plain.fill(0)
         }
     }
 
-    fun save(key: String) = synchronized(lock) {
+    override fun save(key: String) = synchronized(lock) {
         require(KEY_FORMAT.matches(key)) { "Enter a valid AI3D API key." }
         val store = openStore()
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -59,16 +62,24 @@ class KeyStore(context: Context) {
             output.write(iv)
             output.write(encrypted)
             file.finishWrite(output)
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             file.failWrite(output)
             throw e
         }
+        // AtomicFile can log a failed rename without throwing.
+        if (load() != key) throw IOException("Could not verify the saved key.")
     }
 
-    fun clear() = synchronized(lock) {
+    private fun recordExists(): Boolean {
+        val base = file.baseFile
+        return base.exists() || File(base.path + ".bak").exists() || File(base.path + ".new").exists()
+    }
+
+    override fun clear() = synchronized(lock) {
         file.delete()
         val store = openStore()
         if (store.containsAlias(ALIAS)) store.deleteEntry(ALIAS)
+        if (recordExists() || store.containsAlias(ALIAS)) throw IOException("Could not remove the saved key.")
     }
 
     private fun openStore() = AndroidKeyStore.getInstance(PROVIDER).apply { load(null) }

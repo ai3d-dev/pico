@@ -13,8 +13,10 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.window.OnBackInvokedDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -65,25 +67,41 @@ class SecureKeyActivity : Activity(), CoroutineScope by MainScope() {
         val connect = button(getString(R.string.key_connect))
         val cancel = button(getString(R.string.key_cancel))
 
+        var committing = false
+        fun cancelEntry() {
+            if (committing) return
+            this@SecureKeyActivity.cancel()
+            finish()
+        }
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::cancelEntry,
+        )
         val submit = {
             val value = input.text.toString().trim()
             if (value.isEmpty()) {
                 input.error = getString(R.string.key_required)
             } else if (connect.isEnabled) {
-                launch {
+                launch(start = CoroutineStart.UNDISPATCHED) {
                     input.isEnabled = false
                     remember.isEnabled = false
                     connect.isEnabled = false
                     feedback.text = getString(R.string.key_checking)
                     try {
-                        studio.connect(value, remember.isChecked)
+                        studio.connect(value, remember.isChecked) {
+                            committing = true
+                            cancel.isEnabled = false
+                        }
                         input.text.clear()
                         finish()
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: CredentialError) {
+                        feedback.text = e.message
                     } catch (_: Exception) {
                         feedback.text = getString(R.string.key_error)
                     } finally {
+                        committing = false
+                        cancel.isEnabled = true
                         input.isEnabled = true
                         remember.isEnabled = true
                         connect.isEnabled = true
@@ -98,7 +116,7 @@ class SecureKeyActivity : Activity(), CoroutineScope by MainScope() {
                 true
             } else false
         }
-        cancel.setOnClickListener { finish() }
+        cancel.setOnClickListener { cancelEntry() }
         listOf(title, help, input, remember, connect, cancel, feedback).forEach(surface::addView)
         setContentView(ScrollView(this).apply { addView(surface) })
     }

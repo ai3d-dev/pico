@@ -25,7 +25,7 @@ class SpatialApplication : Application() {
         DefaultWindowContainer {
             PicoTheme { Studio(studio, Modifier.windowConstraints(minWidth = 940.dp, minHeight = 620.dp)) }
         }
-        registerSpatialPreview()
+        registerSpatialPreview(studio)
     }
 }
 
